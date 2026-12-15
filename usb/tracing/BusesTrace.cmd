@@ -3,8 +3,7 @@ setlocal
 set scriptDirectory=%~dp0
 set wprpFileName=BusesAllProfile.wprp
 set traceFilesOutputPath=%SystemRoot%\Tracing
-set "traceTimestamp="
-set traceExitCode=0
+set "archiveStartUtc="
 set etlFileName=Buses-MachineInfo.etl
 set pnpStatePreReproFileName=Buses-PnpStatePreRepro.pnp
 set pnpStatePostReproFileName=Buses-PnpStatePostRepro.pnp
@@ -21,6 +20,18 @@ set Buses_Backup_LogEnable=0
 set Buses_Backup_LogFlushPeriodSeconds=300
 set collectPnpStates=1
 set busesTraceRegKey=HKLM\Software\Microsoft\BusesTrace
+set createZip=1
+
+:Options
+if "%~1"=="" goto OptionsDone
+if /I "%~1"=="-NoPnpState" set collectPnpStates=0
+if /I "%~1"=="-NoZip" set createZip=0
+if /I "%~1"=="NoZip" set createZip=0
+shift /1
+goto Options
+
+:OptionsDone
+if "%createZip%"=="1" FOR /F %%v IN ('powershell -NoProfile -NonInteractive -Command "[DateTime]::UtcNow.Ticks" 2^>nul') DO set "archiveStartUtc=%%v"
 
 if not exist %wprpFileName% (
     echo.
@@ -57,7 +68,6 @@ if exist %SystemRoot%\system32\WHOAMI.EXE (
 )
 
 cls
-if /I "%~1"=="-NoPnpState" set collectPnpStates=0
 
 :MainMenu
 set selection=
@@ -157,23 +167,10 @@ echo.
 goto StartOptionsMenu
 
 :CommonStartSteps
-FOR /F %%v IN ('powershell -NoProfile -NonInteractive -Command "[DateTime]::UtcNow.ToString('yyyyMMdd_HHmmss', [Globalization.CultureInfo]::InvariantCulture)"') DO set "traceTimestamp=%%v"
-if not defined traceTimestamp (
-    echo ERROR: Could not generate a timestamp for this trace session.
-    set traceExitCode=1
-    goto End
-)
-set "traceFilesOutputPath=%traceFilesOutputPath%\BusesTrace_%traceTimestamp%"
-mkdir "%traceFilesOutputPath%"
-if errorlevel 1 (
-    echo ERROR: Could not create the trace session folder "%traceFilesOutputPath%".
-    set traceExitCode=1
-    goto End
-)
-
 if "%collectPnpStates%"=="1" (
     rem Collect pre-repro PnP state (the echo text below cannot use parentheses, or it will end the if statement prematurely.
     echo Collecting pre-repro PnP state... [If it doesn't complete within a few minutes, use CTRL-C to interrupt it.]
+    if exist "%traceFilesOutputPath%\%pnpStatePreReproFileName%" del "%traceFilesOutputPath%\%pnpStatePreReproFileName%"
     pnputil.exe /export-pnpstate "%traceFilesOutputPath%\%pnpStatePreReproFileName%"
 )
 
@@ -199,7 +196,7 @@ rem Start tracing now
 echo.
 echo Starting Tracing Now... (%wprpFileName%!%profileName%)
 wpr.exe -start %wprpFileName%!%profileName% -filemode -recordTempTo "%traceFilesOutputPath%"
-if not %ERRORLEVEL%==0 goto TraceFailed
+if not %ERRORLEVEL%==0 goto End
 echo.
 echo ----------------------------------------------------------------------
 echo Tracing started. Reproduce the issue and hit any key to stop tracing.
@@ -209,22 +206,16 @@ echo Saving WPR status to %busesTraceInfoFileName%...
 wpr.exe -status profiles collectors -details > "%traceFilesOutputPath%\%busesTraceInfoFileName%"
 echo Stopping tracing...
 wpr.exe -stop "%traceFilesOutputPath%\%etlFileName%"
-if not %ERRORLEVEL%==0 set traceExitCode=1
 goto CollectMoreInfo
 
 :ConfigureBootTrace
 rem Configure boot trace
 echo Configuring Boot Session Trace... (%wprpFileName%!%profileName%)
 wpr.exe -addboot %wprpFileName%!%profileName% -filemode -recordTempTo "%traceFilesOutputPath%"
-if not %ERRORLEVEL%==0 goto TraceFailed
+if not %ERRORLEVEL%==0 goto End
 
-rem Reopen the same session folder after reboot, including the pre-repro PnP state.
+rem Save the profile name to registry so we can retrieve it when stopping the boot trace.
 REG.EXE ADD "%busesTraceRegKey%" /v ProfileName /t REG_SZ /d %profileName% /f
-REG.EXE ADD "%busesTraceRegKey%" /v TraceTimestamp /t REG_SZ /d "%traceTimestamp%" /f
-if errorlevel 1 (
-    echo ERROR: Could not save the boot trace session folder. If you continue, collect files from "%traceFilesOutputPath%" manually.
-    set traceExitCode=1
-)
 
 echo.
 echo ###############################################################################
@@ -235,16 +226,14 @@ echo.
 goto End
 
 :StopBootTrace
+rem Restore the profile name saved when the boot trace was configured.
 FOR /F "skip=2 tokens=3" %%v IN ('reg.exe query "%busesTraceRegKey%" /v ProfileName 2^>nul') DO set profileName=%%v
-FOR /F "tokens=2,3" %%a IN ('reg.exe query "%busesTraceRegKey%" /v TraceTimestamp 2^>nul') DO if "%%a"=="REG_SZ" set "traceTimestamp=%%b"
-if defined traceTimestamp set "traceFilesOutputPath=%traceFilesOutputPath%\BusesTrace_%traceTimestamp%"
+REG.EXE DELETE "%busesTraceRegKey%" /v ProfileName /f >nul 2>&1
 echo Saving WPR status to %busesTraceInfoFileName%...
 wpr.exe -status profiles collectors -details > "%traceFilesOutputPath%\%busesTraceInfoFileName%"
 echo Stopping boot session tracing...
 wpr.exe -stopboot "%traceFilesOutputPath%\%etlFileName%"
-if not %ERRORLEVEL%==0 goto TraceFailed
-REG.EXE DELETE "%busesTraceRegKey%" /v ProfileName /f >nul 2>&1
-REG.EXE DELETE "%busesTraceRegKey%" /v TraceTimestamp /f >nul 2>&1
+if not %ERRORLEVEL%==0 goto End
 goto CollectMoreInfo
 
 :CollectMoreInfo
@@ -291,8 +280,9 @@ rem Sleep Study Report
 echo - Sleep study report...
 powercfg.exe /sleepstudy /OUTPUT "%traceFilesOutputPath%\%sleepStudyReportFileName%"
 echo - UMDF trace and dumps...
-if exist "%ProgramData%\Microsoft\WDF\WudfTrace.etl" copy /y "%ProgramData%\Microsoft\WDF\WudfTrace.etl" "%traceFilesOutputPath%\" >nul 2>&1
-if exist "%ProgramData%\Microsoft\WDF\*.*dmp" copy /y "%ProgramData%\Microsoft\WDF\*.*dmp" "%traceFilesOutputPath%\" >nul 2>&1
+for %%f in ("%ProgramData%\Microsoft\WDF\WudfTrace.etl" "%ProgramData%\Microsoft\WDF\*.*dmp") do if exist "%%~f" (
+    copy /y "%%~f" "%traceFilesOutputPath%\" >nul 2>&1 && set "busesArchiveWdf_%%~nxf=1"
+)
 rem USB Live Kernel Reports
 echo.
 echo - Live kernel reports...
@@ -328,28 +318,35 @@ goto SkipCollectDispDiag
 echo Tracing End Time: %Time% %Date%>> "%traceFilesOutputPath%\%busesTraceInfoFileName%"
 
 rem Summary
+set "archiveName="
+if defined archiveStartUtc call :ArchiveTrace
 echo.
 echo ######################################################################################
-if not defined traceTimestamp (
-    echo No session folder was recorded for this boot trace. Collect its files from "%traceFilesOutputPath%" manually.
-    goto LiveKernelSummary
-)
-set "archive=BusesTrace_%traceTimestamp%.zip"
-if exist "%archive%" (
-    echo ERROR: "%archive%" already exists. The collected files are in "%traceFilesOutputPath%".
-    set traceExitCode=1
-    goto LiveKernelSummary
-)
-"%SystemRoot%\System32\tar.exe" -a -cf "%archive%" -C "%traceFilesOutputPath%" .
-if errorlevel 1 (
-    if exist "%archive%" del "%archive%"
-    echo ERROR: Could not create the trace archive. The collected files are in "%traceFilesOutputPath%".
-    set traceExitCode=1
+if defined archiveName (
+  echo Trace archive saved to "%CD%\%archiveName%".
 ) else (
-    echo Trace archive saved to "%CD%\%archive%".
+  echo Please collect the following files under %traceFilesOutputPath% for further analysis.
 )
+echo.
+echo   %etlFileName%
+echo   WPR_initiated_WprApp_*.etl
+echo   %busesTraceInfoFileName%
+echo   %pnpStatePreReproFileName%
+echo   %pnpStatePostReproFileName%
+echo   %systemEventLogsFileName%
+echo   %applicationEventLogsFileName%
+echo   %pnpLogsFileName%
+echo   %kseLogsFileName%
+echo   %ucmUcsiCxLogsFileName%
+echo   %sleepStudyReportFileName%
 
-:LiveKernelSummary
+if exist "%ProgramData%\Microsoft\WDF\WudfTrace.etl" (
+  echo   WudfTrace.etl
+)
+for %%f in ("%ProgramData%\Microsoft\WDF\*.*dmp") do echo   %%~nxf
+
+echo   All *.dat and *.dmp files (for display diagnose)
+
 echo.
 if exist %SystemRoot%\LiveKernelReports\USB* (
   echo Please also collect the LiveKernelReports found above.
@@ -367,8 +364,6 @@ echo is not currently active.
 echo.
 wpr.exe -cancel
 wpr.exe -cancelboot
-REG.EXE DELETE "%busesTraceRegKey%" /v ProfileName /f >nul 2>&1
-REG.EXE DELETE "%busesTraceRegKey%" /v TraceTimestamp /f >nul 2>&1
 rem Restore UMDF settings
 FOR /F "tokens=3" %%v IN ('reg.exe query "HKLM\Software\Microsoft\windows NT\CurrentVersion\Wudf\BackupValues" /v Buses_Backup_LogMinidumpType') DO set Buses_Backup_LogMinidumpType=%%v
 REG.EXE ADD "HKLM\Software\Microsoft\windows NT\CurrentVersion\Wudf" /v LogMinidumpType /t REG_DWORD /d %Buses_Backup_LogMinidumpType% /f
@@ -384,10 +379,16 @@ echo   Done.
 echo #########
 goto End
 
-:TraceFailed
-set traceExitCode=1
+:ArchiveTrace
+FOR /F %%v IN ('powershell -NoProfile -NonInteractive -Command ^
+    "$ErrorActionPreference = 'Stop'; $start = [DateTime]::new([long]$env:archiveStartUtc, [DateTimeKind]::Utc);" ^
+    "$files = @(Get-ChildItem -LiteralPath $env:traceFilesOutputPath -File -Force | Where-Object { $_.CreationTimeUtc -gt $start -or $_.LastWriteTimeUtc -gt $start -or [Environment]::GetEnvironmentVariable('busesArchiveWdf_' + $_.Name) -eq '1' }); if (!$files) { return };" ^
+    "$zip = Join-Path (Get-Location).Path ('BusesTrace_' + $start.ToString('yyyyMMdd_HHmmss', [Globalization.CultureInfo]::InvariantCulture) + '.zip'); if ([IO.File]::Exists($zip)) { return };" ^
+    "Add-Type -AssemblyName System.IO.Compression.FileSystem; $temp = $zip + '.' + [Guid]::NewGuid().ToString('N') + '.tmp';" ^
+    "try { $archive = [IO.Compression.ZipFile]::Open($temp, 'Create'); try { foreach ($file in $files) { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $file.Name) } } finally { $archive.Dispose() }; [IO.File]::Move($temp, $zip); [IO.Path]::GetFileName($zip) } finally { [IO.File]::Delete($temp) }" 2^>nul') DO set "archiveName=%%v"
+exit /b 0
 
 :End
+endlocal
 echo.
 pause
-endlocal & exit /b %traceExitCode%

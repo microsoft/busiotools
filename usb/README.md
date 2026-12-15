@@ -17,7 +17,7 @@ If these topics do not cover what you're looking for, please follow these steps 
 - At the first menu, select "**Start Tracing**".
 - At the second menu select the component in which tracing is desired: for example select "**Input/HID components only**" if you are reporting an input related issue. If unsure, you can also select "**All buses components**".
 - At the next menu, choose to either start tracing now, or start tracing on next boot session.
-- Follow the on-screen instructions to reproduce the issue and conclude the files.
+- Follow the on-screen instructions to reproduce the issue and stop tracing. The script saves the session's files to `BusesTrace_yyyyMMdd_HHmmss.zip` in the working directory where you stop the trace. The timestamp is the trace start time in UTC. The original files remain in a session-specific folder under `%SystemRoot%\Tracing`.
 - If applicable, note the approximate time the problem happened in the bug report. For example "the problem happened around 13:50:25 (hh:mm:ss)", or "the problem started about 5 seconds before tracing was stopped."
 
 ### 2. Memory Dump

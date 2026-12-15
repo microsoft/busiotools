@@ -3,6 +3,7 @@ setlocal
 set scriptDirectory=%~dp0
 set wprpFileName=BusesAllProfile.wprp
 set traceFilesOutputPath=%SystemRoot%\Tracing
+set "archiveStartUtc="
 set etlFileName=Buses-MachineInfo.etl
 set pnpStatePreReproFileName=Buses-PnpStatePreRepro.pnp
 set pnpStatePostReproFileName=Buses-PnpStatePostRepro.pnp
@@ -19,6 +20,17 @@ set Buses_Backup_LogEnable=0
 set Buses_Backup_LogFlushPeriodSeconds=300
 set collectPnpStates=1
 set busesTraceRegKey=HKLM\Software\Microsoft\BusesTrace
+set createZip=1
+
+:Options
+if "%~1"=="" goto OptionsDone
+if /I "%~1"=="-NoPnpState" set collectPnpStates=0
+if /I "%~1"=="-NoZip" set createZip=0
+shift /1
+goto Options
+
+:OptionsDone
+if "%createZip%"=="1" FOR /F %%v IN ('powershell -NoProfile -NonInteractive -Command "[DateTime]::UtcNow.Ticks" 2^>nul') DO set "archiveStartUtc=%%v"
 
 if not exist %wprpFileName% (
     echo.
@@ -55,7 +67,6 @@ if exist %SystemRoot%\system32\WHOAMI.EXE (
 )
 
 cls
-if /I "%~1"=="-NoPnpState" set collectPnpStates=0
 
 :MainMenu
 set selection=
@@ -158,8 +169,8 @@ goto StartOptionsMenu
 if "%collectPnpStates%"=="1" (
     rem Collect pre-repro PnP state (the echo text below cannot use parentheses, or it will end the if statement prematurely.
     echo Collecting pre-repro PnP state... [If it doesn't complete within a few minutes, use CTRL-C to interrupt it.]
-    if exist %traceFilesOutputPath%\%pnpStatePreReproFileName% del %traceFilesOutputPath%\%pnpStatePreReproFileName%
-    pnputil.exe /export-pnpstate %traceFilesOutputPath%\%pnpStatePreReproFileName%
+    if exist "%traceFilesOutputPath%\%pnpStatePreReproFileName%" del "%traceFilesOutputPath%\%pnpStatePreReproFileName%"
+    pnputil.exe /export-pnpstate "%traceFilesOutputPath%\%pnpStatePreReproFileName%"
 )
 
 rem Put message into dispdiag's ring buffer, note this does not trigger collection of the .dat file
@@ -183,7 +194,7 @@ rem else it's "Start Now"
 rem Start tracing now
 echo.
 echo Starting Tracing Now... (%wprpFileName%!%profileName%)
-wpr.exe -start %wprpFileName%!%profileName% -filemode -recordTempTo %traceFilesOutputPath%\
+wpr.exe -start %wprpFileName%!%profileName% -filemode -recordTempTo "%traceFilesOutputPath%"
 if not %ERRORLEVEL%==0 goto End
 echo.
 echo ----------------------------------------------------------------------
@@ -191,15 +202,15 @@ echo Tracing started. Reproduce the issue and hit any key to stop tracing.
 echo ----------------------------------------------------------------------
 pause
 echo Saving WPR status to %busesTraceInfoFileName%...
-wpr.exe -status profiles collectors -details > %traceFilesOutputPath%\%busesTraceInfoFileName%
+wpr.exe -status profiles collectors -details > "%traceFilesOutputPath%\%busesTraceInfoFileName%"
 echo Stopping tracing...
-wpr.exe -stop %traceFilesOutputPath%\%etlFileName%
+wpr.exe -stop "%traceFilesOutputPath%\%etlFileName%"
 goto CollectMoreInfo
 
 :ConfigureBootTrace
 rem Configure boot trace
 echo Configuring Boot Session Trace... (%wprpFileName%!%profileName%)
-wpr.exe -addboot %wprpFileName%!%profileName% -filemode -recordTempTo %traceFilesOutputPath%\
+wpr.exe -addboot %wprpFileName%!%profileName% -filemode -recordTempTo "%traceFilesOutputPath%"
 if not %ERRORLEVEL%==0 goto End
 
 rem Save the profile name to registry so we can retrieve it when stopping the boot trace.
@@ -218,9 +229,9 @@ rem Restore the profile name saved when the boot trace was configured.
 FOR /F "skip=2 tokens=3" %%v IN ('reg.exe query "%busesTraceRegKey%" /v ProfileName 2^>nul') DO set profileName=%%v
 REG.EXE DELETE "%busesTraceRegKey%" /v ProfileName /f >nul 2>&1
 echo Saving WPR status to %busesTraceInfoFileName%...
-wpr.exe -status profiles collectors -details > %traceFilesOutputPath%\%busesTraceInfoFileName%
+wpr.exe -status profiles collectors -details > "%traceFilesOutputPath%\%busesTraceInfoFileName%"
 echo Stopping boot session tracing...
-wpr.exe -stopboot %traceFilesOutputPath%\%etlFileName%
+wpr.exe -stopboot "%traceFilesOutputPath%\%etlFileName%"
 if not %ERRORLEVEL%==0 goto End
 goto CollectMoreInfo
 
@@ -239,13 +250,13 @@ echo.
 echo Collecting more info...
 rem OS Build Numbers
 echo - OS build numbers...
-echo Tracing Start Time: %startTime% %startDate% > %traceFilesOutputPath%\%busesTraceInfoFileName%
-reg query "HKLM\Software\Microsoft\Windows NT\CurrentVersion" /v BuildLabEX >> %traceFilesOutputPath%\%busesTraceInfoFileName%
-reg query "HKLM\Software\Microsoft\Windows NT\CurrentVersion" /v CurrentBuildNumber >> %traceFilesOutputPath%\%busesTraceInfoFileName%
-reg query "HKLM\Software\Microsoft\Windows NT\CurrentVersion" /v DisplayVersion >> %traceFilesOutputPath%\%busesTraceInfoFileName%
-reg query "HKLM\Software\Microsoft\Windows NT\CurrentVersion" /v UBR >> %traceFilesOutputPath%\%busesTraceInfoFileName%
-powershell -command "REG QUERY \"HKLM\Software\Microsoft\Windows NT\CurrentVersion\Update\TargetingInfo\Installed\" /s | Select-string Client.OS -context 0,5" >> %traceFilesOutputPath%\%busesTraceInfoFileName%
-dir /s %SystemRoot%\LiveKernelReports\* >> %traceFilesOutputPath%\%busesTraceInfoFileName%
+echo Tracing Start Time: %startTime% %startDate% > "%traceFilesOutputPath%\%busesTraceInfoFileName%"
+reg query "HKLM\Software\Microsoft\Windows NT\CurrentVersion" /v BuildLabEX >> "%traceFilesOutputPath%\%busesTraceInfoFileName%"
+reg query "HKLM\Software\Microsoft\Windows NT\CurrentVersion" /v CurrentBuildNumber >> "%traceFilesOutputPath%\%busesTraceInfoFileName%"
+reg query "HKLM\Software\Microsoft\Windows NT\CurrentVersion" /v DisplayVersion >> "%traceFilesOutputPath%\%busesTraceInfoFileName%"
+reg query "HKLM\Software\Microsoft\Windows NT\CurrentVersion" /v UBR >> "%traceFilesOutputPath%\%busesTraceInfoFileName%"
+powershell -command "REG QUERY \"HKLM\Software\Microsoft\Windows NT\CurrentVersion\Update\TargetingInfo\Installed\" /s | Select-string Client.OS -context 0,5" >> "%traceFilesOutputPath%\%busesTraceInfoFileName%"
+dir /s %SystemRoot%\LiveKernelReports\* >> "%traceFilesOutputPath%\%busesTraceInfoFileName%"
 
 rem Put message into dispdiag's ring buffer, note this does not trigger collection of the .dat file
 dispdiag.exe -msg "Buses Trace: stopped trace with profile %profileName%"
@@ -253,8 +264,8 @@ dispdiag.exe -msg "Buses Trace: stopped trace with profile %profileName%"
 if "%collectPnpStates%"=="1" (
     rem PnP State
     echo - Post-repro PnP state... [If it doesn't complete within a few minutes, use CTRL-C to interrupt it.]
-    if exist %traceFilesOutputPath%\%pnpStatePostReproFileName% del %traceFilesOutputPath%\%pnpStatePostReproFileName%
-    pnputil.exe /export-pnpstate %traceFilesOutputPath%\%pnpStatePostReproFileName%
+    if exist "%traceFilesOutputPath%\%pnpStatePostReproFileName%" del "%traceFilesOutputPath%\%pnpStatePostReproFileName%"
+    pnputil.exe /export-pnpstate "%traceFilesOutputPath%\%pnpStatePostReproFileName%"
 )
 
 rem Event Logs
@@ -268,8 +279,9 @@ rem Sleep Study Report
 echo - Sleep study report...
 powercfg.exe /sleepstudy /OUTPUT "%traceFilesOutputPath%\%sleepStudyReportFileName%"
 echo - UMDF trace and dumps...
-if exist %ProgramData%\Microsoft\WDF\WudfTrace.etl copy /y %ProgramData%\Microsoft\WDF\WudfTrace.etl %traceFilesOutputPath%\ >nul 2>&1
-if exist %ProgramData%\Microsoft\WDF\*.*dmp copy /y %ProgramData%\Microsoft\WDF\*.*dmp %traceFilesOutputPath%\ >nul 2>&1
+for %%f in ("%ProgramData%\Microsoft\WDF\WudfTrace.etl" "%ProgramData%\Microsoft\WDF\*.*dmp") do if exist "%%~f" (
+    copy /y "%%~f" "%traceFilesOutputPath%\" >nul 2>&1 && set "busesArchiveWdf_%%~nxf=1"
+)
 rem USB Live Kernel Reports
 echo.
 echo - Live kernel reports...
@@ -291,24 +303,29 @@ goto SkipCollectDispDiag
 :CollectDispDiag
     echo.
     echo Now collecting DispDiag
-    dispdiag.exe
-    move "%scriptDirectory%*.dat" %traceFilesOutputPath%
+    dispdiag.exe -out "%traceFilesOutputPath%\Buses-DispDiag"
 
-    if exist %scriptDirectory%%miniDumpCollectionScript% (
+    if exist "%scriptDirectory%%miniDumpCollectionScript%" (
         echo Now collecting sensor process minidumps
         pushd "%~dp0"
         powershell -ExecutionPolicy bypass -file "%scriptDirectory%%miniDumpCollectionScript%" -FileList "Microsoft.Graphics.Display.DisplayEnhancementService.dll umpoext.dll sensorservice.dll SensorsCx.dll" -OutputPath "%traceFilesOutputPath%"
-        copy %SYSTEMROOT%\system32\DispDiag*.dat %traceFilesOutputPath% >nul 2>&1
+        copy %SYSTEMROOT%\system32\DispDiag*.dat "%traceFilesOutputPath%\" >nul 2>&1
         popd
     )
 :SkipCollectDispDiag
 
-echo Tracing End Time: %Time% %Date%>> %traceFilesOutputPath%\%busesTraceInfoFileName%
+echo Tracing End Time: %Time% %Date%>> "%traceFilesOutputPath%\%busesTraceInfoFileName%"
 
 rem Summary
+set "archiveName="
+if defined archiveStartUtc call :ArchiveTrace
 echo.
 echo ######################################################################################
-echo Please collect the following files under %traceFilesOutputPath% for further analysis.
+if defined archiveName (
+  echo Trace archive saved to "%CD%\%archiveName%".
+) else (
+  echo Please collect the following files under %traceFilesOutputPath% for further analysis.
+)
 echo.
 echo   %etlFileName%
 echo   WPR_initiated_WprApp_*.etl
@@ -322,14 +339,10 @@ echo   %kseLogsFileName%
 echo   %ucmUcsiCxLogsFileName%
 echo   %sleepStudyReportFileName%
 
-if exist %ProgramData%\Microsoft\WDF\WudfTrace.etl (
+if exist "%ProgramData%\Microsoft\WDF\WudfTrace.etl" (
   echo   WudfTrace.etl
 )
-if exist %ProgramData%\Microsoft\WDF\*.*dmp (
-  for /F %%f in ('dir /b %ProgramData%\Microsoft\WDF\*.*dmp) do (
-    echo   %%f
-  )
-)
+for %%f in ("%ProgramData%\Microsoft\WDF\*.*dmp") do echo   %%~nxf
 
 echo   All *.dat and *.dmp files (for display diagnose)
 
@@ -364,6 +377,15 @@ echo #########
 echo   Done.
 echo #########
 goto End
+
+:ArchiveTrace
+FOR /F %%v IN ('powershell -NoProfile -NonInteractive -Command ^
+    "$ErrorActionPreference = 'Stop'; $start = [DateTime]::new([long]$env:archiveStartUtc, [DateTimeKind]::Utc);" ^
+    "$files = @(Get-ChildItem -LiteralPath $env:traceFilesOutputPath -File -Force | Where-Object { $_.CreationTimeUtc -gt $start -or $_.LastWriteTimeUtc -gt $start -or [Environment]::GetEnvironmentVariable('busesArchiveWdf_' + $_.Name) -eq '1' }); if (!$files) { return };" ^
+    "$zip = Join-Path (Get-Location).Path ('BusesTrace_' + $start.ToString('yyyyMMdd_HHmmss', [Globalization.CultureInfo]::InvariantCulture) + '.zip'); if ([IO.File]::Exists($zip)) { return };" ^
+    "Add-Type -AssemblyName System.IO.Compression.FileSystem; $temp = $zip + '.' + [Guid]::NewGuid().ToString('N') + '.tmp';" ^
+    "try { $archive = [IO.Compression.ZipFile]::Open($temp, 'Create'); try { foreach ($file in $files) { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $file.Name) } } finally { $archive.Dispose() }; [IO.File]::Move($temp, $zip); [IO.Path]::GetFileName($zip) } finally { [IO.File]::Delete($temp) }" 2^>nul') DO set "archiveName=%%v"
+exit /b 0
 
 :End
 endlocal

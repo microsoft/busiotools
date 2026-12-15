@@ -40,7 +40,7 @@
      <DebugType>portable</DebugType>
      <DebugSymbols>true</DebugSymbols>
      <Optimize>false</Optimize>
-      <BusesTraceSha256>AD5BB3EB1A606877DA63ECA510F37A88838B40C5D44649EF0CD6A55A954A9498</BusesTraceSha256>
+      <BusesTraceSha256>5E8514C5E93C4F3B2F09169F1650851B84C66EE2248672F9295DC7CAFEADB705</BusesTraceSha256>
    </PropertyGroup>
 
 </Project>

@@ -26,7 +26,6 @@ set createZip=1
 if "%~1"=="" goto OptionsDone
 if /I "%~1"=="-NoPnpState" set collectPnpStates=0
 if /I "%~1"=="-NoZip" set createZip=0
-if /I "%~1"=="NoZip" set createZip=0
 shift /1
 goto Options
 
